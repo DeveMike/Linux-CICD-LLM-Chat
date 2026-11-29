@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Week 5 – Documentation</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='docs.css') }}">
+</head>
+<body>
+<main class="docs">
+
+<h1>Week 5: CI/CD pipeline and LLM chat</h1>
+
+<h2>Links</h2>
+<ul>
+  <li>Chat: <a href="{{ url_for('index') }}">http://195.148.21.19/viikko5/</a></li>
+  <li>Health: <a href="{{ url_for('health') }}">http://195.148.21.19/viikko5/health</a></li>
+  <li>Repository: <a href="https://github.com/DeveMike/Linux-CICD-LLM-Chat">github.com/DeveMike/Linux-CICD-LLM-Chat</a></li>
+  <li>Earlier weeks: <a href="http://195.148.21.19/viikko2/">/viikko2/</a>, <a href="http://195.148.21.19/viikko3/">/viikko3/</a>, server B <a href="http://195.148.21.99/viikko4/">/viikko4/</a></li>
+</ul>
+<p>I followed the course material "CI/CD exercise: LLM chat to cPouta" and installed it on my server A.</p>
+
+<h2>Request path</h2>
+<pre>
+Browser → Nginx :80 (existing default site)
+            └── /viikko5/ (include snippets/chatapp.conf)
+                  ├── /viikko5/static/ → /opt/chatapp/app/static
+                  └── /run/chatapp/gunicorn.sock → Gunicorn + Flask
+                                                    ├── Ollama 127.0.0.1:11434
+                                                    └── MariaDB 127.0.0.1:3306 (chatapp)
+
+GitHub Actions → SSH :22 → rsync + scripts/deploy.sh
+</pre>
+<p>When I send a message, Nginx removes the /viikko5 prefix and passes the request to Gunicorn through the unix socket. Flask gets the earlier messages of my session from MariaDB, sends them with the new message to Ollama and streams the answer back to the browser word by word. When the answer is ready it is saved to the database too.</p>
+
+<h2>Pipeline</h2>
+<p>File: <code>.github/workflows/ci-cd.yml</code></p>
+<ul>
+  <li><b>Pull requests and every push:</b> job <i>Lint ja testit</i> runs <code>ruff check .</code>, <code>pytest</code> and <code>bash -n scripts/*.sh</code>. The tests don't use the real model or database, they are mocked.</li>
+  <li><b>Push to main:</b> if the tests pass, job <i>Deploy cPoutaan</i> runs (<code>needs: test</code>). It copies the code with rsync to <code>/opt/chatapp/app</code> and runs <code>deploy.sh</code> with the commit SHA (<code>github.sha</code>).</li>
+  <li><b>deploy.sh</b> installs the Python packages, updates the database table, copies the Nginx snippet and tests it with <code>nginx -t</code> before reload, copies the systemd unit and restarts only <code>chatapp</code>.</li>
+  <li><b>Verification:</b> deploy.sh checks that <code>/health</code> returns the new SHA. After that the workflow checks the same from the public address and that the page and app.js load. If something fails the run is red.</li>
+</ul>
+
+<h2>Users, permissions and secrets</h2>
+<table>
+  <tr><th>What</th><th>Owner / rights</th></tr>
+  <tr><td>Linux user <code>chatapp</code> (runs the app)</td><td>system user, no home, shell nologin</td></tr>
+  <tr><td><code>/opt/chatapp/app</code> and <code>venv</code></td><td>ubuntu:ubuntu (deploy user writes, service reads)</td></tr>
+  <tr><td><code>/etc/chatapp/chatapp.env</code> (DB password)</td><td>root:chatapp 640</td></tr>
+  <tr><td><code>/run/chatapp/gunicorn.sock</code></td><td>chatapp:chatapp 770, www-data is in group chatapp</td></tr>
+  <tr><td>MariaDB user <code>chatapp@localhost</code></td><td>SELECT, INSERT on chatapp.*</td></tr>
+</table>
+<p>I gave the database user only SELECT and INSERT because the app only reads and saves messages. The table is created by deploy.sh as root. The password was generated on the server and is only in the env file.</p>
+<p>For GitHub Actions I made a separate SSH key (<code>cpouta_deploy</code>), not my own key. Secrets in GitHub: <code>CPOUTA_HOST</code>, <code>CPOUTA_USER</code>, <code>CPOUTA_SSH_KEY</code>, <code>CPOUTA_KNOWN_HOSTS</code>. <code>.gitignore</code> blocks env files and keys.</p>
+<p><b>SSH access:</b> port 22 was already open to 0.0.0.0/0 in my security group, so the GitHub runners can connect even though their IP changes. The risk is that anyone can try to connect, but password login is off and only keys work. If the deploy key leaks, I can remove it from authorized_keys without touching my own key.</p>
+<pre>$ grep -i passwordauthentication /etc/ssh/sshd_config.d/*
+/etc/ssh/sshd_config.d/60-cloudimg-settings.conf:PasswordAuthentication no</pre>
+
+<h2>Nginx</h2>
+<p>I didn't replace the existing site. I added one line in <code>/etc/nginx/sites-available/default</code> after the /viikko2/ block, and the /viikko5/ locations are in the snippet file that deploy updates.</p>
+<pre>    include snippets/chatapp.conf;  # Viikko 5: chat-sovellus</pre>
+<p>Before that I checked the used ports with <code>ss -ltnp</code> (80, 22, 53, 3306, 8000). Gunicorn uses a unix socket, so it doesn't take a port and can't collide with week 2 on port 8000.</p>
+
+<h2>Model and resources</h2>
+<p>Before installing: 7.6 GiB memory, no swap, 74 GB free disk. Because there is plenty of memory I chose <b>qwen2.5:1.5b</b> instead of the default 0.5b. It gives better answers and still uses only about 1.5 GB. No swap or resize was needed.</p>
+<pre>$ ollama list
+NAME            ID              SIZE      MODIFIED
+qwen2.5:1.5b    65ec06548149    986 MB    About an hour ago
+
+$ free -h   (model loaded)
+               total        used        free      shared  buff/cache   available
+Mem:           7.6Gi       1.9Gi       1.2Gi       4.1Mi       4.7Gi       5.6Gi
+Swap:             0B          0B          0B</pre>
+
+<h2>Replication to server B</h2>
+<p>The chatapp database is replicated to B. In week 4 I didn't limit replication with binlog_do_db, so every database on A goes to B. On B it is read-only, so nothing is written there. It's ok because it gives a copy of the messages on another server, but it is not a backup.</p>
+
+<h2>Test results</h2>
+<table>
+  <tr><th>Test</th><th>Result</th></tr>
+  <tr><td>/viikko5/ works and the local model answers</td><td>OK ("moi" → "Hei! Miten voin auttaa sinua?")</td></tr>
+  <tr><td>Messages stay after reload</td><td>OK</td></tr>
+  <tr><td>New browser session is empty</td><td>OK, private window got a new session id</td></tr>
+  <tr><td>Ollama and app not reachable from internet</td><td>OK, timeouts below</td></tr>
+  <tr><td>Two deployments, /health shows the new SHA</td><td>OK, commits 5ac20ef and bde8c8b</td></tr>
+  <tr><td>Failing test is not deployed</td><td>OK, <a href="https://github.com/DeveMike/Linux-CICD-LLM-Chat/actions/runs/46291540013">failed run</a>, deploy skipped</td></tr>
+  <tr><td>Reboot</td><td>OK, everything started by itself</td></tr>
+  <tr><td>Earlier weeks</td><td>OK, /viikko2/, /viikko3/ and B /viikko4/ work</td></tr>
+</table>
+
+<h3>Ports from my Mac</h3>
+<pre>$ curl -m 5 http://195.148.21.19:11434/
+curl: (28) Connection timed out after 5006 milliseconds
+$ curl -m 5 http://195.148.21.19:8000/
+curl: (28) Connection timed out after 5006 milliseconds</pre>
+
+<h3>Failing commit</h3>
+<p>I changed the session id check in commit "Allow any characters in session id". The test that sends <code>../etc</code> failed, deploy was skipped and the server stayed on the old version. Then I fixed it with git revert, which deployed normally.</p>
+<pre>X Lint ja testit
+  ✓ Ruff (lint)
+  X Pytest
+- Deploy cPoutaan   (skipped)
+
+FAILED test_app.py::test_chat_rejects_bad_session - assert 200 == 400</pre>
+
+<h3>Deployments</h3>
+<pre>✓  Revert "Allow any characters in session id"   bde8c8b
+X  Allow any characters in session id            2aafbcf
+✓  Add GitHub Actions CI/CD workflow             5ac20ef
+
+$ curl -s http://195.148.21.19/viikko5/health
+bde8c8b1df1f09b1bddbef9f7f39ee99b0249b15</pre>
+
+<h3>Reboot</h3>
+<pre>$ uptime
+ 19:55:20 up 1 min,  1 user,  load average: 1.15, 0.46, 0.17
+$ systemctl is-active nginx mariadb ollama chatapp viikko2
+active
+active
+active
+active
+active
+$ systemctl is-enabled ollama chatapp
+enabled
+enabled</pre>
+
+<h2>Evidence from the server</h2>
+<pre>$ systemctl status chatapp --no-pager
+● chatapp.service - LLM-chat (Flask + Gunicorn)
+     Loaded: loaded (/etc/systemd/system/chatapp.service; enabled; preset: enabled)
+     Active: active (running) since Sun 2026-11-29 19:21:16 EET; 20min ago
+   Main PID: 6390 (gunicorn)
+     Memory: 73M (peak: 73.9M)
+
+$ systemctl show chatapp -p User -p Group
+User=chatapp
+Group=chatapp
+
+$ ls -l /opt/chatapp /opt/chatapp/app
+/opt/chatapp:
+drwxr-xr-x 6 ubuntu ubuntu 4096 Nov 29 19:21 app
+drwxrwxr-x 5 ubuntu ubuntu 4096 Nov 29 19:21 venv
+
+/opt/chatapp/app:
+-rw-rw-r-- 1 ubuntu ubuntu   41 Nov 29 19:21 REVISION
+-rw-r--r-- 1 ubuntu ubuntu 4482 Nov 29 19:21 app.py
+-rw-r--r-- 1 ubuntu ubuntu 1918 Nov 29 19:21 db.py
+drwxr-xr-x 5 ubuntu ubuntu 4096 Nov 29 19:21 deploy
+-rw-r--r-- 1 ubuntu ubuntu  150 Nov 29 19:21 pyproject.toml
+-rw-r--r-- 1 ubuntu ubuntu   40 Nov 29 19:21 requirements-dev.txt
+-rw-r--r-- 1 ubuntu ubuntu   61 Nov 29 19:21 requirements.txt
+drwxr-xr-x 2 ubuntu ubuntu 4096 Nov 29 19:21 scripts
+drwxr-xr-x 2 ubuntu ubuntu 4096 Nov 29 19:21 static
+drwxr-xr-x 2 ubuntu ubuntu 4096 Nov 29 19:21 templates
+-rw-r--r-- 1 ubuntu ubuntu 4979 Nov 29 19:21 test_app.py
+
+$ sudo ls -l /etc/chatapp/chatapp.env
+-rw-r----- 1 root chatapp 264 Nov 29 18:21 /etc/chatapp/chatapp.env
+
+$ ls -l /run/chatapp/
+srwxrwx--- 1 chatapp chatapp 0 Nov 29 19:21 gunicorn.sock
+
+$ sudo mysql -e "SHOW GRANTS FOR 'chatapp'@'localhost';"
+GRANT USAGE ON *.* TO `chatapp`@`localhost` IDENTIFIED BY PASSWORD '&lt;hash removed&gt;'
+GRANT SELECT, INSERT ON `chatapp`.* TO `chatapp`@`localhost`
+
+$ sudo ss -ltnp
+LISTEN  0.0.0.0:80          nginx
+LISTEN  0.0.0.0:22          sshd
+LISTEN  127.0.0.1:41259     llama-server
+LISTEN  127.0.0.53%lo:53    systemd-resolve
+LISTEN  192.168.1.170:3306  mariadbd
+LISTEN  127.0.0.54:53       systemd-resolve
+LISTEN  127.0.0.1:8000      gunicorn
+LISTEN  127.0.0.1:11434     ollama
+LISTEN  127.0.0.1:3306      mariadbd
+LISTEN  [::]:80             nginx
+LISTEN  [::]:22             sshd
+
+$ sudo mysql chatapp -e "SELECT session_id, role, LEFT(content,40) FROM messages ORDER BY id DESC LIMIT 5;"
+| 3fada139e9345c517efbb079b6914a08 | assistant | Saat minun ikkunan. Nämä ovat muutamia i |
+| 3fada139e9345c517efbb079b6914a08 | user      | ignito ikkuna                            |
+| 9a6cca0abcb4112bb885f5ce0d45b61d | assistant | Tänään on pihalaista päivä! Sää on nyt 2 |
+| 9a6cca0abcb4112bb885f5ce0d45b61d | user      | ei enää sää juttuja !!!                  |
+| 9a6cca0abcb4112bb885f5ce0d45b61d | assistant | Tänään on pihalaista päivä! Sää on nyt 1 |</pre>
+<p>Ollama (11434) and llama-server (its model process) listen only on 127.0.0.1. The chat app has no port, only the socket. Port 3306 on 192.168.1.170 is for the week 4 replication and is only in the internal network.</p>
+
+<h2>What I learned</h2>
+<p>ssh-copy-id said my new deploy key "already exists" on the server, but it didn't. It tested the login and my alias used my old key, so the login worked. When I tested with <code>-o IdentitiesOnly=yes</code> I got permission denied, and <code>ssh-copy-id -f</code> fixed it. Now I always test a new key alone before I trust it.</p>
+<p>I learned how the workflow works when the code and the running app are in different places. I edit and test the code on my Mac, Git and GitHub keep the history and GitHub Actions moves every working version to the server. The server runs the language model and the database itself, so nothing is sent to an outside AI service and the chat data stays on my own server. There is no need to copy files to the server by hand, and a broken change cannot get there because the tests stop it first.</p>
+
+</main>
+</body>
+</html>

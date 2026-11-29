@@ -12,7 +12,7 @@
     <header class="chat__header">
       <div>
         <h1>LLM-chat</h1>
-        <p class="chat__meta">Malli: <code>{{ model }}</code> · Nginx → Gunicorn/Flask → Ollama · MariaDB</p>
+        <p class="chat__meta">Malli: <code>{{ model }}</code> · Nginx → Gunicorn/Flask → Ollama · MariaDB · <a href="{{ url_for('docs') }}">Documentation</a></p>
       </div>
       <button type="button" id="new-chat" class="btn btn--ghost">Uusi keskustelu</button>
     </header>

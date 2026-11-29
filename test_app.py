@@ -56,6 +56,13 @@ def test_index_without_prefix_works_locally(client):
     assert b'data-base=""' in resp.data
 
 
+def test_docs_page_under_prefix(client):
+    resp = client.get("/docs", headers={"X-Forwarded-Prefix": "/viikko5"})
+    assert resp.status_code == 200
+    assert b'href="/viikko5/static/docs.css' in resp.data
+    assert b'href="/viikko5/"' in resp.data
+
+
 def test_health(client):
     resp = client.get("/health")
     assert resp.status_code == 200

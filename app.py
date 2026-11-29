@@ -39,6 +39,11 @@ def index():
     return render_template("index.html", model=OLLAMA_MODEL)
 
 
+@app.get("/docs")
+def docs():
+    return render_template("docs.html")
+
+
 @app.get("/health")
 def health():
     revision_file = Path(__file__).with_name("REVISION")
