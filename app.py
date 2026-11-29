@@ -19,7 +19,7 @@ SYSTEM_PROMPT = os.environ.get(
 )
 HISTORY_LIMIT = int(os.environ.get("HISTORY_LIMIT", "10"))
 MAX_MESSAGE_LEN = 2000
-SESSION_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+SESSION_RE = re.compile(r"^.{1,64}$")
 
 app = Flask(__name__)
 
